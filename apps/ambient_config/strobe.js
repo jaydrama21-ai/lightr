@@ -150,6 +150,18 @@ const MAX_MS = 30000;            // one press: at most this long
 // parkL/parkR held "on" for this many ticks (10 ms each) in one request, covering a whole Strobe run (MAX_MS) with
 // margin - see the long comment by FN_PATTERNS for why this is one request, not a flash repeated in the pattern
 const PARK_HOLD_TICKS = 3500;
+// Forced breathing gap for _runFn's loop, independent of the pattern's own pauses and of MAX_MS/unlimited: an
+// unbroken run of rapid fn flashes (Chase/Tails in particular, held open-ended via strobeLeverDriving's
+// o.unlimited) was long enough once to trip the body controller's own per-output overcurrent/fault-latch
+// protection, not any real bulb/current damage - the one time it happened (chase, tails, held through a roller in
+// the driveway, several minutes), the output just latched off until the car was power-cycled. unlimited's original
+// reasoning only ruled out LED thermal damage; it didn't account for the BDC's own protection tripping under
+// sustained rapid switching with no break at all. So: every BREATH_EVERY_MS of continuous flashing (pattern pauses
+// don't reset this - only this forced one does), force a BREATH_MS pause - long enough that the BDC's own
+// protection, which trips on a long unbroken run, never sees one. Short enough (under a second, every 20s) that it
+// still reads as continuous to anyone watching, not a visible interruption.
+const BREATH_EVERY_MS = 20000;
+const BREATH_MS = 750;
 const SHOW_MS = 60000;           // the light show's longest length (the on-screen Length buttons pick less than this)
 const KEEP_MS = 2000;            // 3E 00 this often when nothing else is sent
 const LEARN_MS = 15000;          // how long learn() waits for the high beam
@@ -445,7 +457,7 @@ class Strobe extends EventEmitter {
      */
     async _runFn(seq, flash, ms, what, holdPark) {
         const t0 = this.now(), used = {};
-        let step = 0, end = null, parked = false;
+        let step = 0, end = null, parked = false, lastBreath = t0;
         try {
             const r = await this._ask(BDC, 0x10, [0x03]);
             if (!r || r[0] !== 0x50) { end = [what + ': the body controller refused the diagnostic session', 'warn']; return; }
@@ -459,6 +471,13 @@ class Strobe extends EventEmitter {
                 const stopWhy = this.allowed(this.running);
                 if (stopWhy) { end = [what + ' stopped: ' + stopWhy, 'warn']; break; }
                 if (this.now() - t0 > ms) { end = [what + ' done (' + Math.round(ms / 1000) + ' s)', 'dim']; break; }
+                // forced breathing gap (see BREATH_EVERY_MS above) - independent of ms/unlimited and of the
+                // pattern's own 'pause' entries, so a long open-ended hold (strobeLeverDriving) still gets one
+                if (this.now() - lastBreath >= BREATH_EVERY_MS) {
+                    await this.sleep(BREATH_MS);
+                    lastBreath = this.now();
+                    continue;
+                }
                 const at = this.now(), name = seq[step % seq.length];
                 if (name === 'pause') { step++; await this.sleep(Math.max(200, flash.gap)); continue; }
                 const res = await this._fn(name, flash.on);
