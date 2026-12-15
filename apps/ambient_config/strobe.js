@@ -46,6 +46,7 @@
  *   s.running -> 'strobe' | 'show' | 'learn' | 'off' | null       s.note       s.on('change', fn)   s.on('learned', fn(channels))
  */
 const EventEmitter = require('events');
+const Journal = require('./journal');
 
 const BDC = 0x40;
 const SIDES = [0x43, 0x44];                         // left, right headlight unit
@@ -195,6 +196,35 @@ class Strobe extends EventEmitter {
         // whether the car's on (parkL/parkR actually powered); starts true so a reading that never arrives doesn't
         // silently break the common case (#231)
         this.carOn = o.carOn || (() => true);
+        // crash-safe recovery marker for _runFn (see journal.js) - o.dataDir is the app's own data folder, same as
+        // the learned-channels file above; without one (tests, or no data dir given) the journal just no-ops
+        this.journal = new Journal(o.dataDir, this.log);
+        if (this.journal.pending()) this.recover().catch((e) => this.log.warn('strobe: recovery: ' + (e && e.message || e)));
+    }
+
+    /**
+     * Best-effort release of whatever a previous run's recovery marker left on - the same off + default-session
+     * requests _runFn's own finally block sends, run once at startup when the marker says a previous run never got
+     * to its finally (a crash, an OOM kill, a head-unit restart mid-flash). Not gated behind allowed()/hold(): an
+     * output stuck on from a run that's already gone is worth releasing even if a new run couldn't start right now.
+     */
+    async recover() {
+        const control = this.journal.control();
+        if (!control) { this.journal.clear(); return; }
+        this._say('Releasing lights left on from an earlier run…', 'dim');
+        try {
+            const r = await this._ask(BDC, 0x10, [0x03]);
+            if (r && r[0] === 0x50) {
+                for (const name of control.names) await this._fn(name, 0);
+                await this._ask(BDC, 0x10, [0x01]);
+            } else {
+                this.log.warn('strobe: recovery: body controller refused the diagnostic session, leaving the marker for next time');
+                return;   // don't clear - try again next start
+            }
+        } finally { /* nothing to clean up on failure beyond leaving the marker in place, above */ }
+        this.journal.clear();
+        this._say('Ready', 'dim');
+        this.log.info('strobe: recovered ' + control.names.join(', ') + ' from an earlier run');
     }
 
     /** fn() run with the app's other writes to the body controller held (hold), let go when it has ended. */
@@ -461,6 +491,9 @@ class Strobe extends EventEmitter {
         try {
             const r = await this._ask(BDC, 0x10, [0x03]);
             if (!r || r[0] !== 0x50) { end = [what + ': the body controller refused the diagnostic session', 'warn']; return; }
+            // recovery marker (journal.js), written before the first fn write below: every name this run might
+            // touch, known upfront from seq, so a crash from here on leaves something recover() can release
+            this.journal.mark(seq.filter((n) => n !== 'pause').concat(holdPark ? ['parkL', 'parkR'] : []));
             if (holdPark) {
                 const rl = await this._fn('parkL', PARK_HOLD_TICKS), rr = await this._fn('parkR', PARK_HOLD_TICKS);
                 parked = rl === true || rr === true;
@@ -495,6 +528,9 @@ class Strobe extends EventEmitter {
             // to the car's own control, which keeps them lit anyway while the engine's running - no gap, no replay
             if (parked) { await this._fn('parkL', 0); await this._fn('parkR', 0); }
             await this._ask(BDC, 0x10, [0x01]);
+            // the marker's only purpose was covering the window between the write above and here - clear it
+            // whether or not this run ever reached the marker (mark() is a no-op before the session opened)
+            this.journal.clear();
             this.running = null;
             if (step > 0) this._rest(t0);
             this.log.info('strobe: ' + (end ? end[0] : 'ended') + ' after ' + step + ' flashes');
