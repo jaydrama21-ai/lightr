@@ -514,10 +514,13 @@ mgu.run({
                 cv.text(label + (!ok && why ? ' · ' + why : ''), 70, y, 20, ok ? t.text : t.dim);
             });
             cv.text('Only for use on private property.', 44, 222, 20, t.warn, { font: 'bold' });
-            // Lever start / While driving / Lights off / (dead-code) Learn high beam share this column, stacked;
-            // tracked with a running y so none of them have to know the others' exact height. Pulled up a bit (120
-            // start, 44 apart instead of 150/50) and closer together so even all three rows (lever + while driving +
-            // lights off) clear the Lights row below with room, instead of crowding against it
+            // Lever start / While driving / Lights off / Unlimited / (dead-code) Learn high beam share this column,
+            // stacked; tracked with a running y so none of them have to know the others' exact height. Pulled up a
+            // bit (120 start, 44 apart instead of 150/50) and closer together so even all three rows (lever + while
+            // driving + lights off) clear the Lights row below (y 284) with room, instead of crowding against it.
+            // Test high beam modes draws separately, off to the side (below) rather than through this column: a
+            // fourth 44 px row here would run to colY 296, deep into the Lights row at 284-326 - it used to (a
+            // visible overlap with Reverse/Tails/Indicators, caught while mocking up this screen for review).
             let colY = 120;
             // three quick pulls of the flasher lever while parked start it, three more stop it (lever.js), only while this is on
             const lever = settings.get('strobeLever') === true;
@@ -580,20 +583,22 @@ mgu.run({
             }
             if (strobe && strobe.kind === 'fn') {
                 // the running/position lights, forced off for as long as this stays on - the car gives no other way
-                // to switch them off, parked or not (#231)
+                // to switch them off, parked or not (#231). 34 px tall / 38 px apart here, not the column's usual
+                // 42/44: these two always run right above the Lights row (y 284), and the full size left only a
+                // 10 px gap before it - shrunk just enough to clear it with a little room (#249)
                 const parkOff = settings.get('parkOff') === true;
-                G.button(cv, t, 480, colY, 220, 42, parkOff ? 'Lights off: On' : 'Lights off: Off', () => {
+                G.button(cv, t, 480, colY, 220, 34, parkOff ? 'Lights off: On' : 'Lights off: Off', () => {
                     settings.set('parkOff', !parkOff); return redraw();
                 }, { primary: parkOff, key: 'strobe-parkoff', busy: !strobe || strobe.running === 'strobe' || strobe.running === 'show' || strobe.running === 'learn' });
-                colY += 44;
+                colY += 38;
                 // no run-length cap (#245): these are the body controller's own lamp functions, not the headlight
                 // LED matrix _runPolice has to watch the temperature of, so there's nothing here an unlimited run
                 // risks overheating - it just goes until Stop, the settings toggle, or allowed() says no
                 const unlimited = settings.get('strobeUnlimited') === true;
-                G.button(cv, t, 480, colY, 220, 42, unlimited ? 'Unlimited: On' : 'Unlimited: Off', () => {
+                G.button(cv, t, 480, colY, 220, 34, unlimited ? 'Unlimited: On' : 'Unlimited: Off', () => {
                     settings.set('strobeUnlimited', !unlimited); return redraw();
                 }, { primary: unlimited, key: 'strobe-unlimited', busy: !strobe });
-                colY += 44;
+                colY += 38;
             }
             if (strobe && strobe.head) {
                 // which channels are the high beam, seen while it is switched on with the stalk
@@ -607,13 +612,15 @@ mgu.run({
             if (strobe && strobe.kind === 'fn' && !strobe.mask) {
                 // this car has no real per-channel headlight control (#246), so Police's high beam only ever
                 // reaches the body controller, which never confirms the lamp itself lit, let alone at full
-                // brightness - testHighBeam() tries a few of the headlight module's own high-beam modes directly
+                // brightness - testHighBeam() tries a few of the headlight module's own high-beam modes directly.
+                // Its own spot (716, 120), not the colY column above: that column only has room for three rows
+                // before the Lights row at y 284, and this is a fourth, infrequently-used one - shortened label so
+                // it fits the panel's remaining width (#249)
                 const testing = strobe.running === 'testhigh';
-                G.button(cv, t, 480, colY, 220, 42, testing ? 'Stop' : 'Test high beam modes', () => {
+                G.button(cv, t, 716, 120, 186, 42, testing ? 'Stop' : 'Test high beam', () => {
                     if (testing) strobe.stop(); else strobe.testHighBeam().catch((e) => log.warn('strobe: ' + e));
                     return redraw();
                 }, { primary: testing, key: 'strobe-testhigh', busy: !testing && !!strobe.running });
-                colY += 44;
             }
             cv.text('Pattern', 44, 346, 18, t.dim);
             // chase: fn-only (it just cycles light functions, same as the others, but no headlight-unit equivalent
