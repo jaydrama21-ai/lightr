@@ -149,12 +149,17 @@ const FL_L = 0x07, FL_R = 0x08;
 // has no documented relation to LEUCHTEN_FUNKTION's F.parkL/F.parkR, so which pair (if either) is actually
 // parkL/parkR isn't known until identifyOff() confirms it against the real car.
 const TFL_L = 0x03, TFL_R = 0x04, SML_L = 0x05, SML_R = 0x06;
+const AL_L = 0x01, AL_R = 0x02;   // Abblendlicht/low beam - last resort: SML and TFL both came up negative on the
+                                   // real car (#249), so these are the only two elements of the 8 left untried,
+                                   // even though they're not a plausible "running/position lights" match
 // identifyOff()'s candidates, SML (position light) first - the closer match to "running/position lights"
 const OFF_CANDIDATES = [
     { el: SML_L, label: 'the position light, left (Standlicht/SML)' },
     { el: SML_R, label: 'the position light, right (Standlicht/SML)' },
     { el: TFL_L, label: 'the daytime running light, left (Tagfahrlicht/TFL)' },
     { el: TFL_R, label: 'the daytime running light, right (Tagfahrlicht/TFL)' },
+    { el: AL_L, label: 'the low beam, left (Abblendlicht/AL) - a long shot, every other candidate came up negative' },
+    { el: AL_R, label: 'the low beam, right (Abblendlicht/AL) - a long shot, every other candidate came up negative' },
 ];
 const IDENTIFY_SECS = 3;        // each candidate held off this long before being given back
 const STA = 0x03, RCTECU = 0x00;
@@ -936,11 +941,11 @@ class Strobe extends EventEmitter {
     /**
      * Which of offKind's elements is actually parkL/parkR, one at a time: hold a candidate off for
      * IDENTIFY_SECS, give it back, move to the next - watch the car and note which one (if any) actually made
-     * the running/position lights go dark. TFL (Tagfahrlicht, daytime running) and SML (Standlicht, position)
-     * are the only two plausible pairs for "the running/position lights" among this table's 8 elements (AL/low
-     * beam and FL/high beam clearly aren't); SML is tried first since it's the closer match to "position light"
-     * specifically. Same shape as _testHighBeam(): report back which step (by number) did it, or none, and
-     * that gets wired into _off() next rather than guessed.
+     * the running/position lights go dark. SML (Standlicht, position light) and TFL (Tagfahrlicht, daytime
+     * running light) are the plausible pairs for "the running/position lights" among this table's 8 elements and
+     * are tried first; AL (low beam) is a last resort tried after both came up negative on the real car (#249) -
+     * FL (high beam) is excluded outright, not plausible at all. Same shape as _testHighBeam(): report back
+     * which step (by number) did it, or none, and that gets wired into _off() next rather than guessed.
      */
     identifyOff() { return this._held(() => this._identifyOff()); }
     async _identifyOff() {
