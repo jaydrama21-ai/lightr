@@ -239,7 +239,14 @@ class Strobe extends EventEmitter {
         }
     }
 
-    _say(note, type) { this.note = note; this.noteType = type || 'dim'; this.emit('change'); }
+    // no-op on a repeat of the exact same note: without this, a 'change' handler that calls back into something
+    // that ends in the same _say() (tryParkOff() -> off() -> the same "not possible yet" note, in particular)
+    // would re-trigger itself on every emit, forever - nothing visible changes on a repeat anyway
+    _say(note, type) {
+        type = type || 'dim';
+        if (note === this.note && type === this.noteType) return;
+        this.note = note; this.noteType = type; this.emit('change');
+    }
 
     async _ask(target, sid, data, timeoutMs) {
         try {
@@ -306,6 +313,7 @@ class Strobe extends EventEmitter {
                     }
                     if (sides.length === 2) { this.mask = { head: HEAD[k], sides }; break; }
                 }
+                await this._findOffKind();
                 this.log.info('strobe: body controller light functions (22 D542 ' + hex(r.slice(3, 9)) + ')'
                     + (this.mask ? ', police with the ' + this.mask.head.name : ''));
                 this.emit('change');
@@ -344,6 +352,9 @@ class Strobe extends EventEmitter {
                         }
                         if (sides.length === 2) { this.mask = { head: HEAD[k], sides }; break; }
                     }
+                    // this iteration's own probe already answered KINDS[kind].status - no need to ask again
+                    this.offKind = kind;
+                    this.log.info('strobe: lights off: also has ' + KINDS[kind].name + ' (' + kind + '), so a real force-off may be possible');
                     this.log.info('strobe: body controller light functions (22 D542 ' + hex(again.slice(3, 9)) + '), found on a second try'
                         + (this.mask ? ', police with the ' + this.mask.head.name : ''));
                     this.emit('change');
@@ -359,6 +370,31 @@ class Strobe extends EventEmitter {
         this.log.info('strobe: no headlight or lamp output control found');
         this.emit('change');
         return null;
+    }
+
+    /**
+     * Read-only, asked once right after find() settles on kind 'fn': whether this BDC also answers
+     * STATUS_LEUCHTENAUSGANG_DIGITAL (kind 'bdc') or LICHT_AUSGANG_DIGITAL (kind 'g05') - the IOControl route
+     * (_set/_giveBack, 2F ..., a real on/off state byte) that can actually hold an output off, unlike
+     * LEUCHTEN_FUNKTION (F['fn']'s _fn(), 2E D542) which only ever pulses a function on for a timed interval and
+     * is let go by the body controller itself afterward (see the file header) - the reason "Lights off" (_off())
+     * does nothing on a car that only has kind 'fn': it never actually holds anything off, it just never asks for
+     * an "on" pulse, so the running lights stay under the car's own normal control (lit, engine running) the whole
+     * time. No write here, only the same 0x22 status read find() already tries for kind 'bdc'/'g05' on their own -
+     * this just also tries it on a car that found 'fn' first and would otherwise never ask.
+     */
+    async _findOffKind() {
+        this.offKind = null;
+        for (const kind of ['bdc', 'g05']) {
+            const r = await this._probe(BDC, 0x22, KINDS[kind].status, 2000, 2, 400);
+            if (r && r[0] === 0x62) {
+                this.offKind = kind;
+                this.log.info('strobe: lights off: also has ' + KINDS[kind].name + ' (' + kind + '), so a real force-off may be possible');
+                return;
+            }
+        }
+        this.log.info('strobe: lights off: no separate digital-output control found - LEUCHTEN_FUNKTION only pulses a function on, '
+            + 'so "Lights off" has no way to hold parkL/parkR off on this car');
     }
 
     // --- headlight units ---
@@ -858,26 +894,25 @@ class Strobe extends EventEmitter {
     async _off() {
         if (this.running) return;
         if (this.kind !== 'fn') { this._say('Lights off: needs the body controller\'s light functions', 'warn'); return; }
-        this.running = 'off'; this._stop = false; this._say('Lights off: starting...');
-        let end = null, said = false;
-        try {
-            const r = await this._ask(BDC, 0x10, [0x03]);
-            if (!r || r[0] !== 0x50) { end = ['Lights off: the body controller refused the diagnostic session', 'warn']; return; }
-            while (!this._stop) {
-                const stopWhy = this.allowed(this.running);
-                if (stopWhy) { end = ['Lights off stopped: ' + stopWhy, 'warn']; break; }
-                const rl = await this._fn('parkL', 0), rr = await this._fn('parkR', 0);
-                if (rl !== true || rr !== true) { end = ['Lights off stopped: refused (' + (rl !== true ? rl : rr) + ')', 'warn']; break; }
-                if (!said) { this._say('Running lights off'); said = true; }
-                await this.sleep(500);
-            }
-            if (!end) end = ['Lights off stopped', 'dim'];
-        } finally {
-            await this._ask(BDC, 0x10, [0x01]);
-            this.running = null;
-            this.log.info('strobe: ' + (end ? end[0] : 'lights off ended'));
-            this._say(end ? end[0] : 'Lights off stopped', end ? end[1] : 'dim');
+        // LEUCHTEN_FUNKTION (_fn(), what every 'fn' write here uses) only ever pulses a function ON for a timed
+        // interval and is let go by the body controller itself afterward (see the file header) - it has no "force
+        // off" of its own. _fn(name, 0) doesn't hold parkL/parkR off, it just never asks for an "on" pulse, so the
+        // running lights stay under the car's own normal control (lit, engine running) the whole time: looping that
+        // forever used to just hold a diagnostic session open for no real effect. find()'s _findOffKind() checks,
+        // read-only, whether this BDC also answers the separate digital-output control (kind 'bdc'/'g05', which
+        // does have a real on/off state) - without that, this can't actually do anything yet, so say so and stop
+        // rather than spin.
+        if (!this.offKind) {
+            this._say('Lights off: not possible yet on this car - LEUCHTEN_FUNKTION can only flash a light on, not hold it off', 'warn');
+            return;
         }
+        // the actual IOControl write (_set() with a real on/off state, on the element that turns out to be
+        // parkL/parkR in offKind's table) isn't built yet - which element that is hasn't been confirmed against
+        // the real car, and a wrong element number would be an unverified write to the body controller. The old
+        // loop that lived here (LEUCHTEN_FUNKTION, _fn(name, 0) every 500ms) never worked - see the comment above -
+        // and is gone rather than left dead; it's in git history (strobe.js before this commit) if it's ever needed
+        // for reference.
+        this._say('Lights off: found a possible way (' + this.offKind + ') but it isn\'t wired up yet - ask to have it built', 'warn');
     }
 
     /**
