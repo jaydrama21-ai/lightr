@@ -143,6 +143,20 @@ const FN_PATTERNS = {
 // aftermarket tails with their own power-on animation don't replay it on every pass through the show
 const SHOW_ORDER = ['high', 'cornL', 'cornR', 'fog', 'indL', 'indR', 'brake', 'reverse', 'rearFog', 'ess'];
 const FL_L = 0x07, FL_R = 0x08;
+// the digital-output table's other elements (offKind only - see the file header's "AL_L AL_R TFL_L TFL_R SML_L
+// SML_R FL_L FL_R" ordering): TFL (Tagfahrlicht, daytime running light) and SML (Standlicht, position/parking
+// light) are the two plausible matches for parkL/parkR ("the running/position lights") - this table's numbering
+// has no documented relation to LEUCHTEN_FUNKTION's F.parkL/F.parkR, so which pair (if either) is actually
+// parkL/parkR isn't known until identifyOff() confirms it against the real car.
+const TFL_L = 0x03, TFL_R = 0x04, SML_L = 0x05, SML_R = 0x06;
+// identifyOff()'s candidates, SML (position light) first - the closer match to "running/position lights"
+const OFF_CANDIDATES = [
+    { el: SML_L, label: 'the position light, left (Standlicht/SML)' },
+    { el: SML_R, label: 'the position light, right (Standlicht/SML)' },
+    { el: TFL_L, label: 'the daytime running light, left (Tagfahrlicht/TFL)' },
+    { el: TFL_R, label: 'the daytime running light, right (Tagfahrlicht/TFL)' },
+];
+const IDENTIFY_SECS = 3;        // each candidate held off this long before being given back
 const STA = 0x03, RCTECU = 0x00;
 const DISCO = [0x45, 0x30];
 // at least this long for half a flash (on, or off), by rate; the writes take what they take (~200 ms each)
@@ -489,16 +503,20 @@ class Strobe extends EventEmitter {
 
     async _status() { const r = await this._ask(BDC, 0x22, KINDS[this.kind].status, 1500); return r && r[0] === 0x62 ? r : null; }
 
-    async _set(el, on) {
-        const r = await this._ask(BDC, 0x2F, KINDS[this.kind].control.concat([STA, el, on ? 1 : 0]));
+    // kind: defaults to this.kind (every existing call site, where kind IS 'bdc'/'g05' directly) - explicit
+    // for offKind, which is a secondary IOControl capability found alongside a primary kind of 'fn'
+    async _set(el, on, kind) {
+        kind = kind || this.kind;
+        const r = await this._ask(BDC, 0x2F, KINDS[kind].control.concat([STA, el, on ? 1 : 0]));
         return r && r[0] === 0x6F ? true : r ? 'NRC ' + hex([r[2]]) : 'no answer';
     }
 
     /** Every output back to the car, whatever happened before. */
-    async _giveBack(els) {
+    async _giveBack(els, kind) {
+        kind = kind || this.kind;
         for (const el of els) {
-            await this._set(el, false);
-            await this._ask(BDC, 0x2F, KINDS[this.kind].control.concat([RCTECU, el, 0x00]));
+            await this._set(el, false, kind);
+            await this._ask(BDC, 0x2F, KINDS[kind].control.concat([RCTECU, el, 0x00]));
         }
         await this._ask(BDC, 0x10, [0x01]);
     }
@@ -913,6 +931,52 @@ class Strobe extends EventEmitter {
         // and is gone rather than left dead; it's in git history (strobe.js before this commit) if it's ever needed
         // for reference.
         this._say('Lights off: found a possible way (' + this.offKind + ') but it isn\'t wired up yet - ask to have it built', 'warn');
+    }
+
+    /**
+     * Which of offKind's elements is actually parkL/parkR, one at a time: hold a candidate off for
+     * IDENTIFY_SECS, give it back, move to the next - watch the car and note which one (if any) actually made
+     * the running/position lights go dark. TFL (Tagfahrlicht, daytime running) and SML (Standlicht, position)
+     * are the only two plausible pairs for "the running/position lights" among this table's 8 elements (AL/low
+     * beam and FL/high beam clearly aren't); SML is tried first since it's the closer match to "position light"
+     * specifically. Same shape as _testHighBeam(): report back which step (by number) did it, or none, and
+     * that gets wired into _off() next rather than guessed.
+     */
+    identifyOff() { return this._held(() => this._identifyOff()); }
+    async _identifyOff() {
+        if (this.running) return;
+        if (!this.offKind) { this._say('Lights off: identify needs a car that answered the digital-output status read', 'warn'); return; }
+        const why = this.allowed('strobe');
+        if (why) { this._say('Lights off: identify not started: ' + why, 'warn'); return; }
+        this.running = 'offid'; this._stop = false;
+        let end = null;
+        try {
+            const r = await this._ask(BDC, 0x10, [0x03]);
+            if (!r || r[0] !== 0x50) { end = ['Lights off: identify - the body controller refused the diagnostic session', 'warn']; return; }
+            for (let i = 0; i < OFF_CANDIDATES.length; i++) {
+                if (this._stop) break;
+                const stopWhy = this.allowed(this.running);
+                if (stopWhy) { end = ['Lights off: identify stopped: ' + stopWhy, 'warn']; break; }
+                const c = OFF_CANDIDATES[i];
+                this._say('Lights off: identify ' + (i + 1) + '/' + OFF_CANDIDATES.length + ' - ' + c.label
+                    + ' off for ' + IDENTIFY_SECS + 's - watch the car, note the number if the running/position lights go dark', 'dim');
+                const res = await this._set(c.el, false, this.offKind);
+                if (res !== true) {
+                    this.log.info('strobe: identify ' + c.label + ' refused (' + res + ')');
+                } else {
+                    const t0 = this.now();
+                    while (!this._stop && this.now() - t0 < IDENTIFY_SECS * 1000) await this.sleep(200);
+                    await this._giveBack([c.el], this.offKind);
+                    await this.sleep(500);   // a clear gap before the next candidate, so two in a row aren't mistaken for one
+                }
+            }
+            if (!end) end = [this._stop ? 'Lights off: identify stopped' : 'Lights off: identify done - which number (if any) went dark?', 'dim'];
+        } finally {
+            await this._ask(BDC, 0x10, [0x01]);
+            this.running = null;
+            this.log.info('strobe: ' + (end ? end[0] : 'identify ended'));
+            this._say(end ? end[0] : 'Lights off: identify stopped', end ? end[1] : 'dim');
+        }
     }
 
     /**

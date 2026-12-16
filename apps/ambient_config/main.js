@@ -622,6 +622,18 @@ mgu.run({
                     return redraw();
                 }, { primary: testing, key: 'strobe-testhigh', busy: !testing && !!strobe.running });
             }
+            if (strobe && strobe.offKind) {
+                // Lights off found a real way to force parkL/parkR off (offKind), but not which element of its
+                // table that actually is yet - this runs identifyOff() (strobe.js) to find out: holds each
+                // candidate off a few seconds in turn and asks on screen which one (by number) the person saw go
+                // dark, same "watch the car and report back" shape as Test high beam above. Its own spot right
+                // below Test high beam, in the same otherwise-empty column (x716-902) down to the Lights row
+                const identifying = strobe.running === 'offid';
+                G.button(cv, t, 716, 172, 186, 42, identifying ? 'Stop' : 'Lights off: identify', () => {
+                    if (identifying) strobe.stop(); else strobe.identifyOff().catch((e) => log.warn('strobe: ' + e));
+                    return redraw();
+                }, { primary: identifying, key: 'strobe-identifyoff', busy: !identifying && !!strobe.running });
+            }
             cv.text('Pattern', 44, 346, 18, t.dim);
             // chase: fn-only (it just cycles light functions, same as the others, but no headlight-unit equivalent
             // exists for it). Park (parkL/parkR in turn) removed (#244): every flash of parkL/parkR replays the
