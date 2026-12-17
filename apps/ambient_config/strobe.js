@@ -160,10 +160,21 @@ const POL_L = 0x09, POL_R = 0x0A;  // Position light - the real term for "the ru
                                      // same source; tried first below now that it's known to exist
 const AL_L = 0x01, AL_R = 0x02;   // Abblendlicht/low beam - kept as a last resort; SML/TFL came up negative on the
                                    // real car before POL was known about
-// identifyOff()'s candidates, POL (the real "position light" term) tried first
+// Standlicht ("parking lights") on a BMW is usually one relay/circuit covering the front position lights AND the
+// rear tail lights (plus the number-plate lamp) together, not the front pair alone - so parkL/parkR (one function
+// in the body controller's own TAB_LAMPEN_FUNKTION) plausibly needs more than one element on this table to go
+// fully dark. Added (#264) alongside POL: the rear tail lights and the plate light, same source
+// (NamelsMissing/mgu-apps' diagnostic-outputs.js, OUTPUT_REAR / OUTPUT_REAR_EXTRA groups) - real ECU elements, not
+// a guess, same as POL/SML/TFL/AL above.
+const SL_L = 0x14, SL_R = 0x15, KZL = 0x22;
+// identifyOff()'s candidates: POL (the real "position light" term) tried first, then the rear tail/plate lights
+// that a Standlicht circuit usually also covers, then the rest in the order they were already tried
 const OFF_CANDIDATES = [
     { el: POL_L, label: 'the position light, left (POL_L)' },
     { el: POL_R, label: 'the position light, right (POL_R)' },
+    { el: SL_L, label: 'the tail light, left (SL_L) - Standlicht usually covers the rear lights too, not just the front' },
+    { el: SL_R, label: 'the tail light, right (SL_R) - Standlicht usually covers the rear lights too, not just the front' },
+    { el: KZL, label: 'the number-plate light (KZL) - often on the same Standlicht circuit as the parking lights' },
     { el: SML_L, label: 'the side marker, left (SML_L, if fitted)' },
     { el: SML_R, label: 'the side marker, right (SML_R, if fitted)' },
     { el: TFL_L, label: 'the daytime running light, left (Tagfahrlicht/TFL)' },
@@ -985,11 +996,17 @@ class Strobe extends EventEmitter {
      * IDENTIFY_SECS, give it back, move to the next - watch the car and note which one (if any) actually made
      * the running/position lights go dark. POL (Position light) is the real term for "the running/position
      * lights" and is tried first (#263 - this file originally stopped its search at 8 elements and never knew
-     * POL, at 09/0A, existed); SML (side marker, if fitted) and TFL (Tagfahrlicht, daytime running light) follow
-     * as the next-most-plausible pairs; AL (low beam) is a last resort tried after all of those came up negative
-     * on the real car (#249) - though that negative result predates the g05 write-format fix (#263), so it may
-     * be worth another look now that writes can actually reach the car instead of being refused outright. FL
-     * (high beam) is excluded outright, not plausible at all. Same shape as _testHighBeam(): report back which
+     * POL, at 09/0A, existed); SL (rear tail light) and KZL (number-plate light) follow (#264) - a BMW's
+     * Standlicht/"parking lights" circuit usually covers the rear lights and plate lamp along with the front
+     * position lights, not the front pair alone, so parkL/parkR plausibly needs more than one element here; SML
+     * (side marker, if fitted) and TFL (Tagfahrlicht, daytime running light) come after as the next-most-plausible
+     * pairs; AL (low beam) is a last resort tried after all of those came up negative on the real car (#249) -
+     * though that negative result predates the g05 write-format fix (#263), so it may be worth another look now
+     * that writes can actually reach the car instead of being refused outright. FL (high beam) is excluded
+     * outright, not plausible at all. Checks, before writing anything, that at least one candidate reads "on" to
+     * begin with (#264) - a car that isn't actually running has no accessory power to these lamps at all (see
+     * d6b82b6's own finding for parkL/parkR specifically), so every candidate would read as "no change" regardless
+     * of which one is right, and the run would tell you nothing. Same shape as _testHighBeam(): report back which
      * step (by number) did it, or none, and that gets wired into _off() next rather than guessed.
      */
     identifyOff() { return this._held(() => this._identifyOff()); }
@@ -1006,6 +1023,17 @@ class Strobe extends EventEmitter {
         try {
             const r = await this._ask(BDC, 0x10, [0x03]);
             if (!r || r[0] !== 0x50) { end = ['Lights off: identify - the body controller refused the diagnostic session', 'warn']; return; }
+            // baseline check (#264): if every candidate this test can see already reads off before a single write
+            // goes out, an "off" write to the real element would show no change either, same as a write to the
+            // wrong element - this file's own history (#231/d6b82b6) already found that parkL/parkR specifically
+            // "do nothing without the running lights' own accessory power" with the engine not running, and the
+            // diagnostic write is still acknowledged either way, so there is no refusal to catch that. Saves
+            // running the whole loop for a result that can't mean anything, and says plainly why
+            const baseline = await this._status(this.offKind);
+            if (baseline && !OFF_CANDIDATES.some((c) => this._lamp(baseline, c.el, this.offKind) !== 0)) {
+                end = ['Lights off: identify needs these lights actually lit first - every one of them already reads off, so turning them off can\'t show a change either way. Start the engine (not just wake the screen) and run it again', 'warn'];
+                return;
+            }
             for (let i = 0; i < OFF_CANDIDATES.length; i++) {
                 if (this._stop) break;
                 const stopWhy = this.allowed(this.running);
