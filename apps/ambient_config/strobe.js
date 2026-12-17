@@ -24,9 +24,15 @@
  *   kind 'bdc' (BDC, BDC_G11): STATUS_LEUCHTENAUSGANG_DIGITAL  22 4500 -> 62 4500 <a spare byte, then one per output>
  *                              STEUERN_LEUCHTENAUSGANG_DIGITAL 2F 4501 <control> <element> <state>
  *   kind 'g05' (BDC_G05):      LICHT_AUSGANG_DIGITAL           22 E3B9 -> 62 E3B9 <a spare byte, then one per output>
- *                              LICHT_AUSGANG_DIGITAL_STEUERN   2F E3B5 <control> <element> <state>
- *   control 03 shortTermAdjustment (state 01 on, 00 off), 00 returnControlToECU (state 00: without it, NRC 13).
- *   Outputs 07 FL_L, 08 FL_R, the status in that order (AL_L AL_R TFL_L TFL_R SML_L SML_R FL_L FL_R ...).
+ *                              LICHT_AUSGANG_DIGITAL_STEUERN   2F E3B5 <control> <element> <state> <enable mask>
+ *   control 03 shortTermAdjustment (state 01 on, 00 off, PLUS a trailing C0 enable-mask byte on g05 - without it,
+ *   NRC 13; confirmed against NamelsMissing/mgu-apps' apps/light_show/protocol-evidence.json, bytecode captured
+ *   from the real BDC_G05.prg rev 36.001, not a guess - this file went without it until #263), 00 returnControlToECU
+ *   (g05: DID 00 FF, global, no element byte at all - also from that same capture; bdc's own release format is
+ *   unconfirmed either way and kept as it was).
+ *   Outputs 07 FL_L, 08 FL_R, 09 POL_L, 0A POL_R, the status in that order (AL_L AL_R TFL_L TFL_R SML_L SML_R FL_L
+ *   FL_R POL_L POL_R ...; SML is "side marker, if fitted", not the position/parking light - POL is, per the same
+ *   source's TAB_LICHT_AUSGANG_DIGITAL_ARG, the real term for what parkL/parkR most likely are).
  *   The first flash is checked against the status: outputs that do not follow (or a refusal) stop it all.
  *
  * Light show: BDC_G11 / BDC_G05 run their own (_LICHT_DISCO_PWM 2E 4530 <pwm 1 %> <pwm 2 %> <cycle> <mode> <ms hi>
@@ -143,19 +149,23 @@ const FN_PATTERNS = {
 // aftermarket tails with their own power-on animation don't replay it on every pass through the show
 const SHOW_ORDER = ['high', 'cornL', 'cornR', 'fog', 'indL', 'indR', 'brake', 'reverse', 'rearFog', 'ess'];
 const FL_L = 0x07, FL_R = 0x08;
-// the digital-output table's other elements (offKind only - see the file header's "AL_L AL_R TFL_L TFL_R SML_L
-// SML_R FL_L FL_R" ordering): TFL (Tagfahrlicht, daytime running light) and SML (Standlicht, position/parking
-// light) are the two plausible matches for parkL/parkR ("the running/position lights") - this table's numbering
-// has no documented relation to LEUCHTEN_FUNKTION's F.parkL/F.parkR, so which pair (if either) is actually
-// parkL/parkR isn't known until identifyOff() confirms it against the real car.
+// the digital-output table's other elements (offKind only). Numbering corrected (#263) against
+// NamelsMissing/mgu-apps' apps/light_show/diagnostic-outputs.js, itself TAB_LICHT_AUSGANG_DIGITAL_ARG disassembled
+// from the real BDC_G05.prg (rev 36.001) - real ECU argument IDs, not a guess. That table's own names clear up
+// what this file previously mislabeled: SML (0x05/06) is "side marker, if fitted" (not position/parking light as
+// first assumed here), and the real position/parking-light pair - the actual likely match for F.parkL/F.parkR -
+// is POL_L/POL_R (0x09/0x0A), two elements past where this file's search used to stop at 8.
 const TFL_L = 0x03, TFL_R = 0x04, SML_L = 0x05, SML_R = 0x06;
-const AL_L = 0x01, AL_R = 0x02;   // Abblendlicht/low beam - last resort: SML and TFL both came up negative on the
-                                   // real car (#249), so these are the only two elements of the 8 left untried,
-                                   // even though they're not a plausible "running/position lights" match
-// identifyOff()'s candidates, SML (position light) first - the closer match to "running/position lights"
+const POL_L = 0x09, POL_R = 0x0A;  // Position light - the real term for "the running/position lights", per the
+                                     // same source; tried first below now that it's known to exist
+const AL_L = 0x01, AL_R = 0x02;   // Abblendlicht/low beam - kept as a last resort; SML/TFL came up negative on the
+                                   // real car before POL was known about
+// identifyOff()'s candidates, POL (the real "position light" term) tried first
 const OFF_CANDIDATES = [
-    { el: SML_L, label: 'the position light, left (Standlicht/SML)' },
-    { el: SML_R, label: 'the position light, right (Standlicht/SML)' },
+    { el: POL_L, label: 'the position light, left (POL_L)' },
+    { el: POL_R, label: 'the position light, right (POL_R)' },
+    { el: SML_L, label: 'the side marker, left (SML_L, if fitted)' },
+    { el: SML_R, label: 'the side marker, right (SML_R, if fitted)' },
     { el: TFL_L, label: 'the daytime running light, left (Tagfahrlicht/TFL)' },
     { el: TFL_R, label: 'the daytime running light, right (Tagfahrlicht/TFL)' },
     { el: AL_L, label: 'the low beam, left (Abblendlicht/AL) - a long shot, every other candidate came up negative' },
@@ -163,6 +173,13 @@ const OFF_CANDIDATES = [
 ];
 const IDENTIFY_SECS = 3;        // each candidate held off this long before being given back
 const STA = 0x03, RCTECU = 0x00;
+// the g05 IOControl write's trailing "control-enable mask" byte (#263): captured straight from the real
+// BDC_G05.prg bytecode by NamelsMissing/mgu-apps (apps/light_show/protocol-evidence.json, STA write "uds":
+// [0x2F,0xE3,0xB5,0x03,<el>,<on>,0xC0]) - this file's _set() was missing it entirely, which is almost certainly
+// why every identifyOff() write has come back NRC 13 (incorrectMessageLengthOrInvalidFormat) rather than a real
+// accept/refuse on the lamp itself. Only confirmed for g05 (BDC_G05); 'bdc' (BDC/BDC_G11, a different DID,
+// 4501 not E3B5) has no equivalent evidence, so it gets no enable byte here - unconfirmed, not guessed at.
+const G05_ENABLE = 0xC0;
 const DISCO = [0x45, 0x30];
 // at least this long for half a flash (on, or off), by rate; the writes take what they take (~200 ms each)
 const HALF_MS = { fast: 0, normal: 200, slow: 500 };
@@ -531,17 +548,23 @@ class Strobe extends EventEmitter {
     // for offKind, which is a secondary IOControl capability found alongside a primary kind of 'fn'
     async _set(el, on, kind) {
         kind = kind || this.kind;
-        const r = await this._ask(BDC, 0x2F, KINDS[kind].control.concat([STA, el, on ? 1 : 0]));
+        // g05's write needs a trailing control-enable mask byte (G05_ENABLE, see its own comment) that this file
+        // went without for every identifyOff() run until now - 'bdc' is left at the old 3-parameter shape, since
+        // there's no equivalent evidence it needs one (#263)
+        const data = KINDS[kind].control.concat([STA, el, on ? 1 : 0]).concat(kind === 'g05' ? [G05_ENABLE] : []);
+        const r = await this._ask(BDC, 0x2F, data);
         return r && r[0] === 0x6F ? true : r ? 'NRC ' + hex([r[2]]) : 'no answer';
     }
 
     /** Every output back to the car, whatever happened before. */
     async _giveBack(els, kind) {
         kind = kind || this.kind;
-        for (const el of els) {
-            await this._set(el, false, kind);
-            await this._ask(BDC, 0x2F, KINDS[kind].control.concat([RCTECU, el, 0x00]));
-        }
+        for (const el of els) await this._set(el, false, kind);
+        // RCTECU release (#263): the real captured format is DID 00 FF, global - no element byte at all, and FF
+        // not 00 - confirmed against the same BDC_G05.prg capture as _set()'s enable byte above. 'bdc' kept at
+        // its old per-element shape, unconfirmed either way
+        if (kind === 'g05') await this._ask(BDC, 0x2F, KINDS[kind].control.concat([RCTECU, 0xFF]));
+        else for (const el of els) await this._ask(BDC, 0x2F, KINDS[kind].control.concat([RCTECU, el, 0x00]));
         await this._ask(BDC, 0x10, [0x01]);
     }
 
@@ -960,11 +983,14 @@ class Strobe extends EventEmitter {
     /**
      * Which of offKind's elements is actually parkL/parkR, one at a time: hold a candidate off for
      * IDENTIFY_SECS, give it back, move to the next - watch the car and note which one (if any) actually made
-     * the running/position lights go dark. SML (Standlicht, position light) and TFL (Tagfahrlicht, daytime
-     * running light) are the plausible pairs for "the running/position lights" among this table's 8 elements and
-     * are tried first; AL (low beam) is a last resort tried after both came up negative on the real car (#249) -
-     * FL (high beam) is excluded outright, not plausible at all. Same shape as _testHighBeam(): report back
-     * which step (by number) did it, or none, and that gets wired into _off() next rather than guessed.
+     * the running/position lights go dark. POL (Position light) is the real term for "the running/position
+     * lights" and is tried first (#263 - this file originally stopped its search at 8 elements and never knew
+     * POL, at 09/0A, existed); SML (side marker, if fitted) and TFL (Tagfahrlicht, daytime running light) follow
+     * as the next-most-plausible pairs; AL (low beam) is a last resort tried after all of those came up negative
+     * on the real car (#249) - though that negative result predates the g05 write-format fix (#263), so it may
+     * be worth another look now that writes can actually reach the car instead of being refused outright. FL
+     * (high beam) is excluded outright, not plausible at all. Same shape as _testHighBeam(): report back which
+     * step (by number) did it, or none, and that gets wired into _off() next rather than guessed.
      */
     identifyOff() { return this._held(() => this._identifyOff()); }
     async _identifyOff() {
