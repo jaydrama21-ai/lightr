@@ -708,10 +708,14 @@ mgu.run({
             [['15', '15 s'], ['30', '30 s'], ['60', '60 s']].forEach(([k, n], i) => {
                 G.button(cv, t, LX + 20 + i * 150, 362, 140, 38, n, () => { settings.set('showMs', k); return redraw(); }, { primary: showSecs === k, key: 'show-ms-' + k });
             });
+            // shrunk 140/150step -> 98/106step (#258): this panel narrowed to 480, and Start show still needs to
+            // sit beside this row - at the old 140/150 size the two together no longer fit (they overlapped,
+            // caught in the mockup before this ever reached main.js). 98/106 leaves exactly the same 16px gap
+            // and 20px right margin Start show always had, so its own x (1336) didn't need to move after all
             const srate = settings.get('showRate') === 'fast' ? 'fast' : 'normal';
             cv.text('Speed', LX + 20, 414, 18, t.dim);
             [['fast', 'Fast'], ['normal', 'Normal']].forEach(([k, n], i) => {
-                G.button(cv, t, LX + 20 + i * 150, 426, 140, 48, n, () => { settings.set('showRate', k); return redraw(); }, { primary: srate === k, key: 'srate-' + k });
+                G.button(cv, t, LX + 20 + i * 106, 426, 98, 48, n, () => { settings.set('showRate', k); return redraw(); }, { primary: srate === k, key: 'srate-' + k });
             });
             // still 1336, unchanged: right-anchored to the panel's own right edge (1576 - 20 margin - 220 width),
             // which didn't move even though the panel got narrower (#258) - only its left edge (LX) did
