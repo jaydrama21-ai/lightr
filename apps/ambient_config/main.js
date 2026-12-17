@@ -501,8 +501,11 @@ mgu.run({
          */
         function drawStrobe(cv, t) {
             // Strobe gets the lion's share of the width (it has most of the controls); Light show keeps the same
-            // right edge (1576) so its right-anchored Start show button doesn't have to move
-            G.panel(cv, t, 24, 44, 900, 468, 'Strobe');
+            // right edge (1576) so its right-anchored Start show button doesn't have to move. Widened from 900 to
+            // 1056 (#258): Light show's own panel shrank from 636 to 480 (its longest lines still clear that at
+            // size 18/20 with room - checked against the real baked font metrics, not guessed) to give Strobe's
+            // own busier rows (Lights, Pattern, Flashes a second, the toggle column) more breathing room
+            G.panel(cv, t, 24, 44, 1056, 468, 'Strobe');
             const kindText = !strobe ? 'Not available' : strobe.kind ? 'Lamps: ' + strobe.kindName
                 + (strobe.head ? (strobe.high ? ' · high beam channel ' + strobe.high.map((c) => c.ch).join(', ') : ' · high beam not learned yet') : '')
                 : 'Looking for the headlights\' lamp control...';
@@ -522,9 +525,12 @@ mgu.run({
             // fourth 44 px row here would run to colY 296, deep into the Lights row at 284-326 - it used to (a
             // visible overlap with Reverse/Tails/Indicators, caught while mocking up this screen for review).
             let colY = 120;
+            // this column's buttons widened 220 -> 238 (#258), using part of the width Light show gave up - still
+            // well clear of the Lights row below (y 284) since none of these Y positions changed, only width
+            const colW = 238;
             // three quick pulls of the flasher lever while parked start it, three more stop it (lever.js), only while this is on
             const lever = settings.get('strobeLever') === true;
-            G.button(cv, t, 480, colY, 220, 42, lever ? 'Lever start: On' : 'Lever start: Off', () => { settings.set('strobeLever', !lever); return redraw(); },
+            G.button(cv, t, 480, colY, colW, 42, lever ? 'Lever start: On' : 'Lever start: Off', () => { settings.set('strobeLever', !lever); return redraw(); },
                 { primary: lever, key: 'strobe-lever', busy: !strobe });
             colY += 44;
             // the strobe itself may run while driving (gateChecks only gates the light show on moving) - the lever is
@@ -532,7 +538,7 @@ mgu.run({
             // and lights here while parked first, then pull the lever once rolling
             if (lever) {
                 const leverDriving = settings.get('strobeLeverDriving') === true;
-                G.button(cv, t, 480, colY, 220, 42, leverDriving ? 'While driving: On' : 'While driving: Off',
+                G.button(cv, t, 480, colY, colW, 42, leverDriving ? 'While driving: On' : 'While driving: Off',
                     () => { settings.set('strobeLeverDriving', !leverDriving); return redraw(); },
                     { primary: leverDriving, key: 'strobe-lever-driving', busy: !strobe });
                 colY += 44;
@@ -562,8 +568,8 @@ mgu.run({
             } else if (strobe && strobe.patterns) {
                 cv.text('Lights', 44, 274, 18, t.dim);
                 // All lights / High beam, then on a body-controller car Flash length, Reverse and Tails share this
-                // row too - 134/139 is the same tier the Pattern row below uses at 5 across, and the text ("ALL
-                // LIGHTS" 93.5 px, "REVERSE" 72.9 px, ...) fits it with room to spare
+                // row too - widened 134/139 -> 152/160 (#258) with the width Light show gave up: more breathing
+                // room between up to 6 buttons across, still well clear of the panel's new right edge (1080)
                 const row1 = [['lights-all', 'All lights', lights === 'all', () => { settings.set('strobeLights', 'all'); return redraw(); }],
                     ['lights-high', 'High beam', lights === 'high', () => { settings.set('strobeLights', 'high'); return redraw(); }]];
                 // the body controller's flashes take their length for every pattern, not only police (issue #157);
@@ -578,7 +584,7 @@ mgu.run({
                     row1.push(['lights-ind', 'Indicators', lights === 'ind', () => { settings.set('strobeLights', 'ind'); return redraw(); }]);
                 }
                 row1.forEach(([key, label, primary, act], i) => {
-                    G.button(cv, t, 44 + i * 139, 284, 134, 42, label, act, { primary, key });
+                    G.button(cv, t, 44 + i * 160, 284, 152, 42, label, act, { primary, key });
                 });
             }
             if (strobe && strobe.kind === 'fn') {
@@ -587,7 +593,7 @@ mgu.run({
                 // 42/44: these two always run right above the Lights row (y 284), and the full size left only a
                 // 10 px gap before it - shrunk just enough to clear it with a little room (#249)
                 const parkOff = settings.get('parkOff') === true;
-                G.button(cv, t, 480, colY, 220, 34, parkOff ? 'Lights off: On' : 'Lights off: Off', () => {
+                G.button(cv, t, 480, colY, colW, 34, parkOff ? 'Lights off: On' : 'Lights off: Off', () => {
                     settings.set('parkOff', !parkOff); return redraw();
                 }, { primary: parkOff, key: 'strobe-parkoff', busy: !strobe || strobe.running === 'strobe' || strobe.running === 'show' || strobe.running === 'learn' });
                 colY += 38;
@@ -595,7 +601,7 @@ mgu.run({
                 // LED matrix _runPolice has to watch the temperature of, so there's nothing here an unlimited run
                 // risks overheating - it just goes until Stop, the settings toggle, or allowed() says no
                 const unlimited = settings.get('strobeUnlimited') === true;
-                G.button(cv, t, 480, colY, 220, 34, unlimited ? 'Unlimited: On' : 'Unlimited: Off', () => {
+                G.button(cv, t, 480, colY, colW, 34, unlimited ? 'Unlimited: On' : 'Unlimited: Off', () => {
                     settings.set('strobeUnlimited', !unlimited); return redraw();
                 }, { primary: unlimited, key: 'strobe-unlimited', busy: !strobe });
                 colY += 38;
@@ -603,7 +609,7 @@ mgu.run({
             if (strobe && strobe.head) {
                 // which channels are the high beam, seen while it is switched on with the stalk
                 const learning = strobe.running === 'learn';
-                G.button(cv, t, 480, colY, 220, 42, learning ? 'Stop' : 'Learn high beam', () => {
+                G.button(cv, t, 480, colY, colW, 42, learning ? 'Stop' : 'Learn high beam', () => {
                     if (learning) strobe.stop(); else strobe.learn().catch((e) => log.warn('strobe: ' + e));
                     return redraw();
                 }, { primary: learning, key: 'strobe-learn', busy: !learning && !!strobe.running });
@@ -613,11 +619,12 @@ mgu.run({
                 // this car has no real per-channel headlight control (#246), so Police's high beam only ever
                 // reaches the body controller, which never confirms the lamp itself lit, let alone at full
                 // brightness - testHighBeam() tries a few of the headlight module's own high-beam modes directly.
-                // Its own spot (716, 120), not the colY column above: that column only has room for three rows
-                // before the Lights row at y 284, and this is a fourth, infrequently-used one - shortened label so
-                // it fits the panel's remaining width (#249)
+                // Its own spot (780, 120), not the colY column above: that column only has room for three rows
+                // before the Lights row at y 284, and this is a fourth, infrequently-used one. Moved out to 780
+                // and widened to 204 (from 716/186, #258) now that Light show gave up width - a clearer gap
+                // (62px instead of 16) between this column and the lever/lights-off one to its left
                 const testing = strobe.running === 'testhigh';
-                G.button(cv, t, 716, 120, 186, 42, testing ? 'Stop' : 'Test high beam', () => {
+                G.button(cv, t, 780, 120, 204, 42, testing ? 'Stop' : 'Test high beam', () => {
                     if (testing) strobe.stop(); else strobe.testHighBeam().catch((e) => log.warn('strobe: ' + e));
                     return redraw();
                 }, { primary: testing, key: 'strobe-testhigh', busy: !testing && !!strobe.running });
@@ -627,9 +634,10 @@ mgu.run({
                 // table that actually is yet - this runs identifyOff() (strobe.js) to find out: holds each
                 // candidate off a few seconds in turn and asks on screen which one (by number) the person saw go
                 // dark, same "watch the car and report back" shape as Test high beam above. Its own spot right
-                // below Test high beam, in the same otherwise-empty column (x716-902) down to the Lights row
+                // below Test high beam, in the same otherwise-empty column (x780-984, widened with it, #258)
+                // down to the Lights row
                 const identifying = strobe.running === 'offid';
-                G.button(cv, t, 716, 172, 186, 42, identifying ? 'Stop' : 'Lights off: identify', () => {
+                G.button(cv, t, 780, 172, 204, 42, identifying ? 'Stop' : 'Lights off: identify', () => {
                     if (identifying) strobe.stop(); else strobe.identifyOff().catch((e) => log.warn('strobe: ' + e));
                     return redraw();
                 }, { primary: identifying, key: 'strobe-identifyoff', busy: !identifying && !!strobe.running });
@@ -641,54 +649,72 @@ mgu.run({
             const FN_ONLY_PATS = ['chase'];
             const pats = [['police', 'Police'], ['both', 'Strobe'], ['alternate', 'In turn'], ['chase', 'Chase']]
                 .filter(([k]) => (k !== 'police' || (strobe && strobe.patterns)) && (FN_ONLY_PATS.indexOf(k) < 0 || (strobe && strobe.kind === 'fn')));
-            const patW = pats.length > 5 ? 108 : pats.length > 4 ? 134 : 140, patGap = pats.length > 5 ? 112 : pats.length > 4 ? 139 : 150;
+            // widened a tier each (#258): 108/112 -> 124/130, 134/139 -> 150/158, 140/150 -> 164/176 - pats is never
+            // actually over 4 long today (police/both/alternate/chase, each conditional), but kept scaled to match
+            // in case that changes
+            const patW = pats.length > 5 ? 124 : pats.length > 4 ? 150 : 164, patGap = pats.length > 5 ? 130 : pats.length > 4 ? 158 : 176;
             pats.forEach(([k, n], i) => {
                 G.button(cv, t, 44 + i * patGap, 356, patW, 42, n, () => { settings.set('strobePattern', k); return redraw(); }, { primary: pat === k, key: 'pat-' + k });
             });
             // the body controller's timed flashes: how often, as flashes a second (Max: as fast as the head unit passes them)
             const timed = strobe && strobe.kind === 'fn';
             const every = cyc('strobeEvery', ['0', '250', '333', '500', '1000'], '0');
+            // widened (#258): 86/94 -> 94/102 and 140/150 -> 164/176 (matching the Pattern row's own base-case
+            // widening above, same look). Start strobe no longer sits at a fixed x - these two rows now end at
+            // different widths, so it tracks whichever one actually drew, with the same 16 px gap it always had
+            let rowEnd;
             if (timed) {
                 cv.text('Flashes a second', 44, 418, 18, t.dim);
+                const fsW = 94, fsStep = 102;
                 [['0', 'Max'], ['250', '4'], ['333', '3'], ['500', '2'], ['1000', '1']].forEach(([k, n], i) => {
-                    G.button(cv, t, 44 + i * 94, 428, 86, 48, n, () => { settings.set('strobeEvery', k); return redraw(); }, { primary: every === k, key: 'every-' + k });
+                    G.button(cv, t, 44 + i * fsStep, 428, fsW, 48, n, () => { settings.set('strobeEvery', k); return redraw(); }, { primary: every === k, key: 'every-' + k });
                 });
+                rowEnd = 44 + 4 * fsStep + fsW;
             } else {
                 cv.text('Speed', 44, 418, 18, t.dim);
+                const spW = 164, spStep = 176;
                 [['fast', 'Fast'], ['normal', 'Normal'], ['slow', 'Slow']].forEach(([k, n], i) => {
-                    G.button(cv, t, 44 + i * 150, 428, 140, 48, n, () => { settings.set('strobeRate', k); return redraw(); }, { primary: rate === k, key: 'rate-' + k });
+                    G.button(cv, t, 44 + i * spStep, 428, spW, 48, n, () => { settings.set('strobeRate', k); return redraw(); }, { primary: rate === k, key: 'rate-' + k });
                 });
+                rowEnd = 44 + 2 * spStep + spW;
             }
             const on = strobe && strobe.running === 'strobe';
-            G.button(cv, t, 520, 428, 220, 48, on ? 'Stop' : 'Start strobe', () => {
+            G.button(cv, t, rowEnd + 16, 428, 220, 48, on ? 'Stop' : 'Start strobe', () => {
                 if (on) strobe.stop(); else strobe.start(strobeOptions(settings, strobe)).catch((e) => log.warn('strobe: ' + e));
                 return redraw();
             }, { primary: on, key: 'strobe-go', confirm: !on, busy: !strobe || !strobe.kind || strobe.running === 'show' || strobe.running === 'learn' });
 
-            // narrower than Strobe - it only has Length and Speed - but keeps the same right edge (940+636=1576)
-            // so Start show below doesn't need to move
-            G.panel(cv, t, 940, 44, 636, 468, 'Light show');
+            // narrowed 636 -> 480 (#258), to give Strobe the room above - still keeps the same right edge
+            // (1096+480=1576) so Start show below doesn't need to move. Every other item in this panel shifted
+            // right by the same +156 its left edge moved (940 -> 1096), so it stays inside the narrower box.
+            // Checked against the real baked font metrics (kit/runtime/fonts), not guessed: every one of this
+            // panel's text lines, at their actual sizes, still fits this panel's new 420 px usable width (440
+            // budgeted) in the same number of lines as before - no new wrapping or overlap risk introduced
+            const LX = 1096;
+            G.panel(cv, t, LX, 44, 480, 468, 'Light show');
             const showSecs = cyc('showMs', ['15', '30', '60'], '30');
             (strobe && strobe.kind === 'fn' ? ['Every outside light flashes in turn for ' + showSecs + ' s: high beam,', 'cornering, fog, indicators, brake, reverse and more.']
                 : strobe && strobe.head ? ['The headlights flash fully on and dark, left and right in', 'turn, for ' + showSecs + ' s.']
-                : ['Every lamp output flashes for ' + showSecs + ' s, run by the body controller', 'itself (BDC_G11 and BDC_G05).']).forEach((l, i) => cv.text(l, 960, 112 + i * 26, 18, t.dim));
-            cv.text('Only for use on private property.', 960, 190, 20, t.warn, { font: 'bold' });
-            ['Flashing headlights on public roads is illegal and dangerous', 'to other drivers.'].forEach((l, i) => cv.text(l, 960, 220 + i * 26, 18, t.text));
+                : ['Every lamp output flashes for ' + showSecs + ' s, run by the body controller', 'itself (BDC_G11 and BDC_G05).']).forEach((l, i) => cv.text(l, LX + 20, 112 + i * 26, 18, t.dim));
+            cv.text('Only for use on private property.', LX + 20, 190, 20, t.warn, { font: 'bold' });
+            ['Flashing headlights on public roads is illegal and dangerous', 'to other drivers.'].forEach((l, i) => cv.text(l, LX + 20, 220 + i * 26, 18, t.text));
             if (paused) {
-                cv.text(paused.moving ? 'Ambient animation paused while this tab is open.' : 'Ambient light updates paused while this tab is open.', 960, 300, 20, t.warn, { font: 'bold' });
-                cv.text('They carry on when you leave the Strobe tab.', 960, 326, 18, t.dim);
+                cv.text(paused.moving ? 'Ambient animation paused while this tab is open.' : 'Ambient light updates paused while this tab is open.', LX + 20, 300, 20, t.warn, { font: 'bold' });
+                cv.text('They carry on when you leave the Strobe tab.', LX + 20, 326, 18, t.dim);
             }
             // a touch higher/shorter than the Strobe panel's equivalent row so its buttons (bottom 400) clear the
             // Speed label right under it (414) instead of running into it
-            cv.text('Length', 960, 350, 18, t.dim);
+            cv.text('Length', LX + 20, 350, 18, t.dim);
             [['15', '15 s'], ['30', '30 s'], ['60', '60 s']].forEach(([k, n], i) => {
-                G.button(cv, t, 960 + i * 150, 362, 140, 38, n, () => { settings.set('showMs', k); return redraw(); }, { primary: showSecs === k, key: 'show-ms-' + k });
+                G.button(cv, t, LX + 20 + i * 150, 362, 140, 38, n, () => { settings.set('showMs', k); return redraw(); }, { primary: showSecs === k, key: 'show-ms-' + k });
             });
             const srate = settings.get('showRate') === 'fast' ? 'fast' : 'normal';
-            cv.text('Speed', 960, 414, 18, t.dim);
+            cv.text('Speed', LX + 20, 414, 18, t.dim);
             [['fast', 'Fast'], ['normal', 'Normal']].forEach(([k, n], i) => {
-                G.button(cv, t, 960 + i * 150, 426, 140, 48, n, () => { settings.set('showRate', k); return redraw(); }, { primary: srate === k, key: 'srate-' + k });
+                G.button(cv, t, LX + 20 + i * 150, 426, 140, 48, n, () => { settings.set('showRate', k); return redraw(); }, { primary: srate === k, key: 'srate-' + k });
             });
+            // still 1336, unchanged: right-anchored to the panel's own right edge (1576 - 20 margin - 220 width),
+            // which didn't move even though the panel got narrower (#258) - only its left edge (LX) did
             const showing = strobe && strobe.running === 'show';
             G.button(cv, t, 1336, 426, 220, 48, showing ? 'Stop' : 'Start show', () => {
                 if (showing) strobe.stop(); else strobe.show({ rate: srate, ms: +showSecs * 1000 }).catch((e) => log.warn('light show: ' + e));
