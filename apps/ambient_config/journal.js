@@ -32,13 +32,24 @@ class Journal {
     control() {
         if (!this.value || this.value.corrupted) return null;
         const names = Array.isArray(this.value.names) ? this.value.names.filter((n) => typeof n === 'string') : null;
-        if (!names || !names.length) return null;
-        return { names };
+        // io (#264): a g05/bdc IOControl hold (strobe.js's off(), SL_L/SL_R/KZL held off via _set/_giveBack) -
+        // a different release path (_giveBack) from the fn-based names above (_fn(name, 0)), so kept as its own
+        // field rather than folded into names
+        const io = this.value.io && this.value.io.kind && Array.isArray(this.value.io.els) && this.value.io.els.length
+            ? { kind: this.value.io.kind, els: this.value.io.els.filter((e) => Number.isInteger(e)) } : null;
+        if ((!names || !names.length) && !io) return null;
+        return { names: names || [], io };
     }
-    /** Write BEFORE the first fn write of a run. names: every function this run might use (parkL/parkR included when held). */
-    mark(names) {
+    /**
+     * Write BEFORE the first write of a run. names: every function this run might use via _fn() (parkL/parkR
+     * included when held) - released with _fn(name, 0). io: { kind, els } when this run instead holds IOControl
+     * elements off via _set()/_giveBack() (off(), #264) - released with _giveBack(els, kind). A run only ever
+     * uses one of the two, but both are accepted so recover() only has to read one marker shape.
+     */
+    mark(names, io) {
         if (!this.file) return;
-        const value = { names: Array.from(new Set(names)), at: new Date().toISOString() };
+        const value = { names: Array.from(new Set(names || [])), at: new Date().toISOString() };
+        if (io && io.kind && Array.isArray(io.els)) value.io = { kind: io.kind, els: io.els.slice() };
         try {
             fs.writeFileSync(this.file + '.tmp', JSON.stringify(value));
             fs.renameSync(this.file + '.tmp', this.file);

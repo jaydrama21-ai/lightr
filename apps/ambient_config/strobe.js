@@ -183,6 +183,12 @@ const OFF_CANDIDATES = [
     { el: AL_R, label: 'the low beam, right (Abblendlicht/AL) - a long shot, every other candidate came up negative' },
 ];
 const IDENTIFY_SECS = 3;        // each candidate held off this long before being given back
+// off()'s real hold (#264): confirmed changed (1 -> 0) by the body controller's own status read in identifyOff()
+// on the real car, on this.offKind ('g05') - SL_L/SL_R (rear tail lights) and KZL (number-plate light). POL_L/
+// POL_R were tried in that same run and did not change, so they're left out here even though POL is still the
+// best-evidenced guess at the *name* "parkL/parkR" - this list is what identifyOff() actually found moving on
+// this car, which is what "Lights off" needs, not the name match.
+const OFF_ELS = [SL_L, SL_R, KZL];
 const STA = 0x03, RCTECU = 0x00;
 // the g05 IOControl write's trailing "control-enable mask" byte (#263): captured straight from the real
 // BDC_G05.prg bytecode by NamelsMissing/mgu-apps (apps/light_show/protocol-evidence.json, STA write "uds":
@@ -263,7 +269,11 @@ class Strobe extends EventEmitter {
             const r = await this._ask(BDC, 0x10, [0x03]);
             if (r && r[0] === 0x50) {
                 for (const name of control.names) await this._fn(name, 0);
-                await this._ask(BDC, 0x10, [0x01]);
+                // io (#264): off()'s own IOControl hold (SL_L/SL_R/KZL, or whatever offKind table this car uses)
+                // released the same way off()'s own finally would - _giveBack closes the session itself, so skip
+                // this function's own close below when it ran
+                if (control.io) { await this._giveBack(control.io.els, control.io.kind); }
+                else await this._ask(BDC, 0x10, [0x01]);
             } else {
                 this.log.warn('strobe: recovery: body controller refused the diagnostic session, leaving the marker for next time');
                 return;   // don't clear - try again next start
@@ -271,7 +281,7 @@ class Strobe extends EventEmitter {
         } finally { /* nothing to clean up on failure beyond leaving the marker in place, above */ }
         this.journal.clear();
         this._say('Ready', 'dim');
-        this.log.info('strobe: recovered ' + control.names.join(', ') + ' from an earlier run');
+        this.log.info('strobe: recovered ' + control.names.concat(control.io ? ['Lights off hold'] : []).join(', ') + ' from an earlier run');
     }
 
     /** fn() run with the app's other writes to the body controller held (hold), let go when it has ended. */
@@ -957,14 +967,17 @@ class Strobe extends EventEmitter {
     }
 
     /**
-     * parkL/parkR (the running/position lights) held off until stop(), a refusal or allowed() saying no - the one
-     * function the car gives no on-screen way to switch off itself, parked or not. Only the park/running lights:
-     * unlike a strobe or the light show, this is meant to run for as long as the person leaves it on, so it is not
-     * held to the "may run" checks of start()/show() (no private-property warning, no parked-only rule) - just
-     * whether someone is in the car, same as every other diagnostic session here. Headlights, brake and reverse
-     * stay out of reach of this toggle: forcing those off while actually driving would be unsafe and illegal, and
-     * this one function code has no "off, but only while parked" variant to fall back to, so it is left out rather
-     * than offered with a rule it can't enforce on its own (#226).
+     * OFF_ELS (SL_L/SL_R/KZL - the rear tail lights and number-plate light) held off via IOControl (_set/
+     * _giveBack, kind offKind) until stop(), a refusal or allowed() saying no - the one function the car gives no
+     * on-screen way to switch off itself, parked or not, and the piece LEUCHTEN_FUNKTION alone could never do
+     * (see the file header). Wired up (#264) once identifyOff() confirmed these specific elements actually move
+     * on the real car (CHANGED 1 -> 0, the body controller's own status read, not a guess). Unlike a strobe or
+     * the light show, this is meant to run for as long as the person leaves it on, so it is not held to the "may
+     * run" checks of start()/show() (no private-property warning, no parked-only rule) - just whether someone is
+     * in the car, same as every other diagnostic session here (allowed('off'), gate('off') in main.js). Headlights,
+     * brake and reverse stay out of reach of this toggle: forcing those off while actually driving would be
+     * unsafe and illegal, and this one function code has no "off, but only while parked" variant to fall back to,
+     * so it is left out rather than offered with a rule it can't enforce on its own (#226).
      */
     off() { return this._held(() => this._off()); }
     async _off() {
@@ -972,23 +985,55 @@ class Strobe extends EventEmitter {
         if (this.kind !== 'fn') { this._say('Lights off: needs the body controller\'s light functions', 'warn'); return; }
         // LEUCHTEN_FUNKTION (_fn(), what every 'fn' write here uses) only ever pulses a function ON for a timed
         // interval and is let go by the body controller itself afterward (see the file header) - it has no "force
-        // off" of its own. _fn(name, 0) doesn't hold parkL/parkR off, it just never asks for an "on" pulse, so the
-        // running lights stay under the car's own normal control (lit, engine running) the whole time: looping that
-        // forever used to just hold a diagnostic session open for no real effect. find()'s _findOffKind() checks,
-        // read-only, whether this BDC also answers the separate digital-output control (kind 'bdc'/'g05', which
-        // does have a real on/off state) - without that, this can't actually do anything yet, so say so and stop
-        // rather than spin.
+        // off" of its own. find()'s _findOffKind() checks, read-only, whether this BDC also answers the separate
+        // digital-output control (kind 'bdc'/'g05', which does have a real on/off state) - without that, this
+        // can't actually do anything yet, so say so and stop rather than spin.
         if (!this.offKind) {
             this._say('Lights off: not possible yet on this car - LEUCHTEN_FUNKTION can only flash a light on, not hold it off', 'warn');
             return;
         }
-        // the actual IOControl write (_set() with a real on/off state, on the element that turns out to be
-        // parkL/parkR in offKind's table) isn't built yet - which element that is hasn't been confirmed against
-        // the real car, and a wrong element number would be an unverified write to the body controller. The old
-        // loop that lived here (LEUCHTEN_FUNKTION, _fn(name, 0) every 500ms) never worked - see the comment above -
-        // and is gone rather than left dead; it's in git history (strobe.js before this commit) if it's ever needed
-        // for reference.
-        this._say('Lights off: found a possible way (' + this.offKind + ') but it isn\'t wired up yet - ask to have it built', 'warn');
+        // same rule as off()'s own doc comment: only checked against someone being in the car, not the "may run"
+        // checks start()/show() use (gate('off') in main.js skips the private-property/parked-only rules for this
+        // one) - this is meant to be left on indefinitely, not run for a timed session
+        const why = this.allowed('off');
+        if (why) { this._say('Lights off not started: ' + why, 'warn'); return; }
+        this.running = 'off'; this._stop = false;
+        let end = null;
+        try {
+            const r = await this._ask(BDC, 0x10, [0x03]);
+            if (!r || r[0] !== 0x50) { end = ['Lights off: the body controller refused the diagnostic session', 'warn']; return; }
+            // crash-safe recovery marker (journal.js, extended #264 to carry an IOControl hold, not just fn
+            // names), written before the first off write - a crash/restart mid-hold leaves something recover()
+            // can release with _giveBack instead of needing a manual power cycle, same idea as _runFn's own marker
+            this.journal.mark([], { kind: this.offKind, els: OFF_ELS });
+            // OFF_ELS (#264): SL_L/SL_R (rear tail lights) and KZL (number-plate light) - confirmed changed (1 ->
+            // 0) by the body controller's own status read via identifyOff() on the real car, not a guess. POL
+            // (front position light) was tried too and did not change on this car, so it's left out here even
+            // though it's still the best-evidenced guess at the *name* "parkL/parkR" - what actually moves when
+            // this car's own dash button or remote would switch Standlicht off is these three, and that's what
+            // this toggle is for.
+            let anyOk = false;
+            for (const el of OFF_ELS) { if ((await this._set(el, false, this.offKind)) === true) anyOk = true; }
+            if (!anyOk) { end = ['Lights off: every write was refused - nothing actually held off', 'warn']; return; }
+            this._say('Lights off: on');
+            const t = { keep: this.now() };
+            while (!this._stop) {
+                const stopWhy = this.allowed(this.running);
+                if (stopWhy) { end = ['Lights off stopped: ' + stopWhy, 'warn']; break; }
+                await this._keep(t);
+                await this.sleep(500);
+            }
+            if (!end) end = ['Lights off stopped', 'dim'];
+        } finally {
+            // _giveBack closes the diagnostic session itself (RCTECU release + back to the default session) -
+            // nothing else to tear down here even if the session was never actually opened (every _ask before
+            // it would just come back "no answer", same as a refusal partway through a normal run)
+            await this._giveBack(OFF_ELS, this.offKind);
+            this.journal.clear();
+            this.running = null;
+            this.log.info('strobe: ' + (end ? end[0] : 'Lights off ended'));
+            this._say(end ? end[0] : 'Lights off stopped', end ? end[1] : 'dim');
+        }
     }
 
     /**
