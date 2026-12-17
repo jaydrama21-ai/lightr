@@ -504,9 +504,14 @@ class Strobe extends EventEmitter {
 
     // --- body controller ---
 
-    _lamp(r, el) { const v = r && r[3 + statusIndex(this.kind, el)]; return v === undefined ? null : v; }
+    // kind: defaults to this.kind (every existing call site); explicit for offKind, same reason as _set()/_giveBack()
+    _lamp(r, el, kind) { const v = r && r[3 + statusIndex(kind || this.kind, el)]; return v === undefined ? null : v; }
 
-    async _status() { const r = await this._ask(BDC, 0x22, KINDS[this.kind].status, 1500); return r && r[0] === 0x62 ? r : null; }
+    async _status(kind) {
+        kind = kind || this.kind;
+        const r = await this._ask(BDC, 0x22, KINDS[kind].status, 1500);
+        return r && r[0] === 0x62 ? r : null;
+    }
 
     // kind: defaults to this.kind (every existing call site, where kind IS 'bdc'/'g05' directly) - explicit
     // for offKind, which is a secondary IOControl capability found alongside a primary kind of 'fn'
@@ -955,6 +960,9 @@ class Strobe extends EventEmitter {
         if (why) { this._say('Lights off: identify not started: ' + why, 'warn'); return; }
         this.running = 'offid'; this._stop = false;
         let end = null, accepted = 0, refused = 0;
+        const changed = [];   // candidates where the BDC's OWN status read shows the bit actually flipped - no
+                               // need for anyone to watch the car at all, day or night, in person or on a phone:
+                               // this is the body controller reporting its own state back to us (#253)
         try {
             const r = await this._ask(BDC, 0x10, [0x03]);
             if (!r || r[0] !== 0x50) { end = ['Lights off: identify - the body controller refused the diagnostic session', 'warn']; return; }
@@ -964,7 +972,9 @@ class Strobe extends EventEmitter {
                 if (stopWhy) { end = ['Lights off: identify stopped: ' + stopWhy, 'warn']; break; }
                 const c = OFF_CANDIDATES[i];
                 this._say('Lights off: identify ' + (i + 1) + '/' + OFF_CANDIDATES.length + ' - ' + c.label
-                    + ' off for ' + IDENTIFY_SECS + 's - watch the car, note the number if the running/position lights go dark', 'dim');
+                    + ' off for ' + IDENTIFY_SECS + 's - watch the car if you want to, but it also self-checks now', 'dim');
+                const before = await this._status(this.offKind);
+                const beforeV = this._lamp(before, c.el, this.offKind);
                 const res = await this._set(c.el, false, this.offKind);
                 if (res !== true) {
                     refused++;
@@ -976,20 +986,30 @@ class Strobe extends EventEmitter {
                     await this.sleep(1200);   // long enough to actually read before the next candidate's note replaces it
                 } else {
                     accepted++;
+                    await this.sleep(250);   // give the BDC a moment to update its own status before reading it back
+                    const after = await this._status(this.offKind);
+                    const afterV = this._lamp(after, c.el, this.offKind);
+                    if (beforeV !== null && afterV !== null && beforeV !== afterV) {
+                        changed.push(c);
+                        this._say('Lights off: identify ' + (i + 1) + '/' + OFF_CANDIDATES.length + ' - ' + c.label
+                            + ': the body controller itself reports this one changed (' + beforeV + ' -> ' + afterV + ')!', 'warn');
+                        this.log.info('strobe: identify ' + c.label + ' CHANGED (' + beforeV + ' -> ' + afterV + ')');
+                        await this.sleep(1500);
+                    }
                     const t0 = this.now();
                     while (!this._stop && this.now() - t0 < IDENTIFY_SECS * 1000) await this.sleep(200);
                     await this._giveBack([c.el], this.offKind);
                     await this.sleep(500);   // a clear gap before the next candidate, so two in a row aren't mistaken for one
                 }
             }
-            // the counts make the final note self-contained - diagnosable from one screenshot after the run,
-            // without having had to catch every step live (#252: a refusal and a no-visible-effect accept look
-            // identical to someone watching the car unless the note says which happened)
+            // the counts (and any confirmed change) make the final note self-contained - diagnosable from one
+            // screenshot after the run, without having had to catch every step live or watch the car at all
             if (!end) {
                 if (this._stop) end = ['Lights off: identify stopped', 'dim'];
+                else if (changed.length) end = ['Lights off: identify done - ' + changed.map((c) => c.label).join('; ') + ' confirmed changed by the body controller\'s own status - this is probably it', 'warn'];
                 else if (accepted === 0) end = ['Lights off: identify done - every candidate was refused (' + refused + '/' + OFF_CANDIDATES.length + '), none were actually tried on the car', 'warn'];
                 else end = ['Lights off: identify done (' + accepted + ' accepted' + (refused ? ', ' + refused + ' refused' : '')
-                    + ') - which number (if any) went dark?', 'dim'];
+                    + ') - the body controller\'s own status read showed no change for any of them, and nobody needs to have watched the car for that to be the answer', 'dim'];
             }
         } finally {
             await this._ask(BDC, 0x10, [0x01]);
