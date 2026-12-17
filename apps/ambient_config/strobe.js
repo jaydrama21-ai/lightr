@@ -332,7 +332,11 @@ class Strobe extends EventEmitter {
                     }
                     if (sides.length === 2) { this.mask = { head: HEAD[k], sides }; break; }
                 }
-                await this._findOffKind();
+                // not awaited (#261): with its now-longer retry budget this can take up to ~70s worst case on a
+                // car that doesn't actually have it, and there's no reason find() itself - and whatever awaits
+                // it - should sit through that for a bonus, best-effort discovery. It emits its own 'change' when
+                // (if) it resolves, which is what actually shows the Identify button once offKind is known
+                this._findOffKind().catch((e) => this.log.warn('strobe: findOffKind: ' + e));
                 this.log.info('strobe: body controller light functions (22 D542 ' + hex(r.slice(3, 9)) + ')'
                     + (this.mask ? ', police with the ' + this.mask.head.name : ''));
                 this.emit('change');
@@ -405,10 +409,20 @@ class Strobe extends EventEmitter {
     async _findOffKind() {
         this.offKind = null;
         for (const kind of ['bdc', 'g05']) {
-            const r = await this._probe(BDC, 0x22, KINDS[kind].status, 2000, 2, 400);
+            // was 2 retries/400ms/2000ms timeout - far stingier than the 'fn' probe right above this call in
+            // find() (30/500/4000), even though the same cold-boot bus-contention reasoning applies here just as
+            // much: confirmed on the car once (offKind came back 'g05'), then gone after a restart with nothing
+            // else changed - this probe was almost certainly just giving up before the bus freed up. Bumped to
+            // 10/500/3000 (#261) - a real wait, not the 'fn' probe's full 30, since this is best-effort background
+            // discovery (see the fire-and-forget call site below) rather than something the rest of the screen
+            // waits on
+            const r = await this._probe(BDC, 0x22, KINDS[kind].status, 3000, 10, 500);
             if (r && r[0] === 0x62) {
                 this.offKind = kind;
                 this.log.info('strobe: lights off: also has ' + KINDS[kind].name + ' (' + kind + '), so a real force-off may be possible');
+                this.emit('change'); // find()'s caller doesn't await this (see call site) - its own emit already
+                // fired before this resolves, so this one is what actually shows the Identify button once it's
+                // known
                 return;
             }
         }
