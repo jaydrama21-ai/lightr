@@ -954,7 +954,7 @@ class Strobe extends EventEmitter {
         const why = this.allowed('strobe');
         if (why) { this._say('Lights off: identify not started: ' + why, 'warn'); return; }
         this.running = 'offid'; this._stop = false;
-        let end = null;
+        let end = null, accepted = 0, refused = 0;
         try {
             const r = await this._ask(BDC, 0x10, [0x03]);
             if (!r || r[0] !== 0x50) { end = ['Lights off: identify - the body controller refused the diagnostic session', 'warn']; return; }
@@ -967,15 +967,30 @@ class Strobe extends EventEmitter {
                     + ' off for ' + IDENTIFY_SECS + 's - watch the car, note the number if the running/position lights go dark', 'dim');
                 const res = await this._set(c.el, false, this.offKind);
                 if (res !== true) {
+                    refused++;
+                    // shown on screen, not just logged: a refusal and "accepted but nothing visibly changed" look
+                    // identical to someone watching the car unless this says which one happened (#252)
+                    this._say('Lights off: identify ' + (i + 1) + '/' + OFF_CANDIDATES.length + ' - ' + c.label
+                        + ' refused (' + res + '), skipping', 'warn');
                     this.log.info('strobe: identify ' + c.label + ' refused (' + res + ')');
+                    await this.sleep(1200);   // long enough to actually read before the next candidate's note replaces it
                 } else {
+                    accepted++;
                     const t0 = this.now();
                     while (!this._stop && this.now() - t0 < IDENTIFY_SECS * 1000) await this.sleep(200);
                     await this._giveBack([c.el], this.offKind);
                     await this.sleep(500);   // a clear gap before the next candidate, so two in a row aren't mistaken for one
                 }
             }
-            if (!end) end = [this._stop ? 'Lights off: identify stopped' : 'Lights off: identify done - which number (if any) went dark?', 'dim'];
+            // the counts make the final note self-contained - diagnosable from one screenshot after the run,
+            // without having had to catch every step live (#252: a refusal and a no-visible-effect accept look
+            // identical to someone watching the car unless the note says which happened)
+            if (!end) {
+                if (this._stop) end = ['Lights off: identify stopped', 'dim'];
+                else if (accepted === 0) end = ['Lights off: identify done - every candidate was refused (' + refused + '/' + OFF_CANDIDATES.length + '), none were actually tried on the car', 'warn'];
+                else end = ['Lights off: identify done (' + accepted + ' accepted' + (refused ? ', ' + refused + ' refused' : '')
+                    + ') - which number (if any) went dark?', 'dim'];
+            }
         } finally {
             await this._ask(BDC, 0x10, [0x01]);
             this.running = null;
