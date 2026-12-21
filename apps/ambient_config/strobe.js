@@ -772,8 +772,17 @@ class Strobe extends EventEmitter {
             const base = FLASH[o && o.rate] || FLASH.fast;
             // every: the time from one flash to the next (ms; 0 or less than a request takes: as fast as it goes)
             const flash = { on: o && o.flashMs ? flashTicks(o.flashMs) : base.on, gap: o && o.every != null ? Math.max(0, Math.min(2000, +o.every || 0)) : base.gap };
-            if ((!o || !o.pattern || o.pattern === 'police') && this.mask) return this._runPolice(flash, MAX_MS, o);
             const lightsKey = o && LIGHTS_KEYS.indexOf(o.lights) >= 0 ? o.lights : 'all';
+            // _runPolice is the real headlight-LED-matrix routine (_setChannels + _fn('high', ...) every burst,
+            // unconditionally) - it has no idea "Lights" was set to anything but the high beam, so routing into
+            // it whenever this.mask exists regardless of lightsKey (every build before this one) meant Tails/
+            // Reverse/Indicators still flashed the actual headlights on any car with real channel control learned,
+            // silently ignoring the Lights row entirely (#265 - reported as "headlights still flash" on Tails).
+            // Only all/high ever meant "the headlights are part of this show" in the first place (see LIGHTS_KEYS'
+            // own comment above) - gated on that now, same as every other pattern already was via pat[lightsKey]
+            if ((!o || !o.pattern || o.pattern === 'police') && this.mask && (lightsKey === 'all' || lightsKey === 'high')) {
+                return this._runPolice(flash, MAX_MS, o);
+            }
             const seq = pat[lightsKey] || pat.all;
             // no pattern here flashes parkL/parkR itself any more (Park's gone - #244), so this always holds them
             // on for a Tails run now; kept as a seq check anyway in case a future pattern reaches for them again
