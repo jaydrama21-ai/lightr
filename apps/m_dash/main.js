@@ -16,6 +16,8 @@ const mgu = require('./kit/mgu');
 const { withAlpha, mix } = require('./kit/canvas');
 const G = require('./kit/gauges');
 const Car = require('./kit/car');
+const { Pet } = require('./pet');
+const Pocket = require('./pocket');
 
 const W = 1600, H = 520;
 const MPH = 1.609344;
@@ -25,6 +27,7 @@ mgu.run({
     async start(ctx) {
         const { ui, settings, log } = ctx;
         const car = new Car(ctx, ['rpm', 'speed', 'temps', 'gear']);
+        const pet = new Pet();
 
         const mph = () => settings.get('speedUnit') === 'mph';
         const fTemp = () => settings.get('tempUnit') === 'f';
@@ -65,7 +68,46 @@ mgu.run({
             cv.text('see Warm-Up for rev limits & cold-start count', x + 24, y + h - 14, 15, withAlpha(t.dim, 0.7));
         }
 
-        function render() {
+        /** The "Pocket" style: a handheld-console frame around a monochrome LCD screen with dot-matrix
+         *  gauges and the "Boost" companion (apps/m_dash/pet.js - an original design, not any existing
+         *  character). */
+        function drawPocket(nowMs) {
+            const cv = ctx.canvas(W, H).clear('#d7d6c6');
+            const scr = Pocket.frame(cv, W, H);
+            const G1 = Pocket.GREEN[1], G2 = Pocket.GREEN[2], G3 = Pocket.GREEN[3];
+            const d = car.data(), pad = 20, colW = Math.round(scr.w * 0.5);
+
+            const rows = [
+                ['RPM', G.isNum(d.rpm) ? d.rpm / 7000 : 0, G.isNum(d.rpm) ? String(Math.round(d.rpm)) : '--', ''],
+                ['OIL', G.isNum(d.oil) ? (d.oil - 20) / 100 : 0, G.isNum(d.oil) ? String(Math.round(T(d.oil))) : '--', fTemp() ? 'F' : 'C'],
+                ['H2O', G.isNum(d.coolant) ? (d.coolant - 20) / 100 : 0, G.isNum(d.coolant) ? String(Math.round(T(d.coolant))) : '--', fTemp() ? 'F' : 'C'],
+            ];
+            const barH = 22, rowH = (scr.h - pad * 2 - barH) / (rows.length - 1 || 1);
+            rows.forEach((r, i) => {
+                const ry = scr.y + pad + i * rowH, barX = scr.x + pad + 78, barW = colW - pad * 2 - 78 - 86;
+                cv.text(r[0], scr.x + pad, ry + barH - 5, 20, G3, { font: 'bold', spacing: 1 });
+                Pocket.bar(cv, barX, ry, barW, barH, r[1], 14);
+                cv.text(r[2] + r[3], scr.x + colW - pad, ry + barH - 5, 20, G3, { align: 'right', font: 'num' });
+            });
+
+            const rx = scr.x + colW + pad;
+            const speedW = cv.text(G.fmt(V(d.speed), 0), rx, scr.y + 70, 72, G3, { font: 'num' });
+            cv.text(mph() ? 'MPH' : 'KM/H', rx, scr.y + 96, 15, G2, { font: 'bold', spacing: 1.5 });
+            const gearX = rx + speedW + 20, gearS = 68;
+            cv.strokeRoundRect(gearX, scr.y + 14, gearS, gearS, 8, 2, G3);
+            cv.text('GEAR', gearX + gearS / 2, scr.y + 30, 12, G2, { align: 'center', font: 'bold', spacing: 1 });
+            cv.text(d.gear > 0 ? String(d.gear) : d.gear === -1 ? 'R' : (d.stage || '-'), gearX + gearS / 2, scr.y + 68, 34, G3, { align: 'center', font: 'bold' });
+
+            const boxX = rx, boxY = scr.y + 112, boxW = scr.w - colW - pad * 2, boxH = scr.h - 112 - pad;
+            cv.strokeRoundRect(boxX, boxY, boxW, boxH, 8, 2, withAlpha(G3, 0.5));
+            const cell = Math.max(3, Math.floor(Math.min((boxW - 16) / 13, (boxH - 16) / 15)));
+            pet.draw(cv, boxX + (boxW - cell * 13) / 2, boxY + (boxH - cell * 15) / 2, cell, {
+                shades: [G1, G2, G3], rpm: d.rpm, awake: G.isNum(d.rpm) && d.rpm > 400, nowMs,
+            });
+            return cv;
+        }
+
+        function renderModern() {
             const t = ctx.theme(), cv = ctx.canvas(W, H).clear(t.bg);
             const d = car.data();
             badge(cv, t, W / 2, 150);
@@ -80,10 +122,15 @@ mgu.run({
             tiles.forEach((row) => { tile(cv, t, tx, ty, tw, th, row[0], row[1], row[2], row[3]); tx += tw + gap; });
 
             if (settings.get('showWarmup')) warmupTile(cv, t, W - 340, 24, 316, 180);
+            return cv;
+        }
+
+        function render() {
+            const cv = settings.get('style') === 'pocket' ? drawPocket(Date.now()) : renderModern();
             return ui.image('MAIN_GFX', cv);
         }
 
-        ctx.loop('MAIN', 10, render);
+        ctx.loop('MAIN', 20, render);
         render().then(() => log.info('first frame done')).catch((e) => log.warn('first render: ' + e));
     },
 });

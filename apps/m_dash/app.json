@@ -1,8 +1,8 @@
 {
   "id": "m_dash",
   "title": "M Dash",
-  "description": "A themed home page: model badge, quick-glance tiles (speed, revs, gear, coolant) and a rough warm-up readout. Standalone - it does not replace the car's own home screen (this platform gives a third-party app no way to do that; see README)",
-  "version": "0.1.0",
+  "description": "A themed home page: model badge, quick-glance tiles (speed, revs, gear, coolant) and a rough warm-up readout. Standalone - it does not replace the car's own home screen (this platform gives a third-party app no way to do that; see README). A \"Pocket\" style redraws it as a handheld-console-style monochrome LCD with dot-matrix gauges and an original pixel companion (not any existing character - see README)",
+  "version": "0.2.0",
   "vendor": "custom",
   "loggingId": "OA9E",
   "iconGlyph": "home",
@@ -34,6 +34,16 @@
   ],
   "settings": [
     {
+      "key": "style",
+      "label": "Style",
+      "type": "choice",
+      "default": "modern",
+      "options": [
+        ["modern", "Modern"],
+        ["pocket", "Pocket (handheld-console look)"]
+      ]
+    },
+    {
       "key": "theme",
       "label": "Colour theme",
       "type": "choice",
@@ -43,7 +53,8 @@
         ["m_tricolour", "M Tricolour"],
         ["ice", "Ice White"],
         ["amber", "Night Amber"]
-      ]
+      ],
+      "when": {"style": "modern"}
     },
     {
       "key": "model",
