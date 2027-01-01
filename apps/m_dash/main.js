@@ -27,7 +27,12 @@ mgu.run({
     async start(ctx) {
         const { ui, settings, log } = ctx;
         const car = new Car(ctx, ['rpm', 'speed', 'temps', 'gear']);
-        const pet = new Pet();
+        // Custom sprite support: drop <app data dir>/pet_custom.json (see pet.js's header for the
+        // format, and tools/sprite_editor.html to draw one) to swap out the built-in "Boost" companion
+        // for art you supply yourself - we never ship any existing character's likeness by default.
+        const customPet = Pet.loadCustom(ctx.dataDir, log);
+        const pet = new Pet(customPet);
+        if (customPet) log.info('pet: using custom sprite "' + customPet.name + '"');
 
         const mph = () => settings.get('speedUnit') === 'mph';
         const fTemp = () => settings.get('tempUnit') === 'f';

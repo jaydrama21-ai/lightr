@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>M Dash Pocket - sprite editor</title>
+<style>
+  :root { color-scheme: dark; }
+  body { background: #14150f; color: #cfe6a0; font: 14px/1.4 system-ui, sans-serif; margin: 0; padding: 24px; }
+  h1 { font-size: 18px; margin: 0 0 4px; color: #e7ffb8; }
+  p.sub { margin: 0 0 20px; color: #8fa06a; max-width: 62em; }
+  .layout { display: flex; gap: 32px; flex-wrap: wrap; align-items: flex-start; }
+  .panel { background: #1c1e15; border: 1px solid #333a22; border-radius: 10px; padding: 16px; }
+  .frames { display: flex; gap: 8px; margin-bottom: 12px; }
+  .frames button { flex: 1; padding: 8px; border: 1px solid #333a22; background: #20230f; color: #cfe6a0; border-radius: 6px; cursor: pointer; font: inherit; }
+  .frames button.active { background: #3a4a1a; color: #fff; border-color: #6a8a2a; }
+  #gridWrap { background: #9bbc0f; border: 3px solid #0f380f; border-radius: 4px; padding: 6px; display: inline-block; }
+  #grid { display: grid; grid-template-columns: repeat(13, 24px); grid-template-rows: repeat(15, 24px); gap: 1px; }
+  #grid div { width: 24px; height: 24px; background: transparent; cursor: pointer; box-sizing: border-box; }
+  #grid div:hover { outline: 1px solid rgba(255,255,255,0.4); outline-offset: -1px; }
+  .palette { display: flex; gap: 8px; margin: 12px 0; }
+  .swatch { width: 40px; height: 40px; border-radius: 6px; border: 2px solid transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 11px; color: #000; }
+  .swatch.selected { border-color: #fff; }
+  .tools { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+  .tools button, .side button, .side input[type=text] { padding: 8px 12px; border-radius: 6px; border: 1px solid #333a22; background: #20230f; color: #cfe6a0; font: inherit; cursor: pointer; }
+  .side { display: flex; flex-direction: column; gap: 10px; min-width: 260px; }
+  .side label { font-size: 12px; color: #8fa06a; display: block; margin-bottom: 4px; }
+  .side input[type=text] { width: 100%; box-sizing: border-box; cursor: text; }
+  #preview { background: #9bbc0f; border: 3px solid #0f380f; border-radius: 4px; }
+  .hint { color: #6a7a4a; font-size: 12px; }
+  a#dl { color: #9be564; }
+</style>
+</head>
+<body>
+<h1>M Dash Pocket - sprite editor</h1>
+<p class="sub">Draws a companion sprite for M Dash's Pocket style: two 13x15 frames ("open" and "closed" - used for
+  blinking and for the sleeping state when the engine's off). Paint your own design, then export
+  <code>pet_custom.json</code> and drop it into M Dash's data folder on the car (<code>&lt;installed app&gt;/data/pet_custom.json</code>)
+  to use it instead of the built-in default. What you draw here is entirely up to you - this tool has no art of
+  its own, just a blank grid.</p>
+
+<div class="layout">
+  <div class="panel">
+    <div class="frames">
+      <button id="tabOpen" class="active">Open / blinking-out frame</button>
+      <button id="tabClosed">Closed / sleeping frame</button>
+    </div>
+    <div id="gridWrap"><div id="grid"></div></div>
+    <div class="palette" id="palette"></div>
+    <div class="tools">
+      <button id="clearBtn">Clear this frame</button>
+      <button id="copyBtn">Copy Open &rarr; Closed</button>
+      <button id="mirrorBtn">Mirror horizontally</button>
+    </div>
+    <p class="hint">Pick a shade below, then click cells to paint. Pick the "X" swatch to erase.</p>
+  </div>
+
+  <div class="side panel">
+    <div>
+      <label for="nameInput">Name</label>
+      <input type="text" id="nameInput" value="My Mon" maxlength="40">
+    </div>
+    <div>
+      <label>Live preview (actual LCD palette, both frames)</label>
+      <canvas id="preview" width="220" height="110"></canvas>
+    </div>
+    <div>
+      <button id="exportBtn">Export pet_custom.json</button>
+      <a id="dl" style="display:none"></a>
+    </div>
+    <div>
+      <label for="loadInput">Load an existing pet_custom.json to edit</label>
+      <input type="file" id="loadInput" accept="application/json">
+    </div>
+  </div>
+</div>
+
+<script>
+const W = 13, H = 15;
+const SHADES = { '.': 'transparent', '1': '#8bac0f', '2': '#306230', '3': '#0f380f' };
+const ORDER = ['.', '1', '2', '3'];
+let current = '3';
+let frame = 'open';
+const data = {
+  open: Array.from({length: H}, () => Array(W).fill('.')),
+  closed: Array.from({length: H}, () => Array(W).fill('.')),
+};
+
+const gridEl = document.getElementById('grid');
+const cells = [];
+for (let y = 0; y < H; y++) {
+  cells.push([]);
+  for (let x = 0; x < W; x++) {
+    const d = document.createElement('div');
+    d.addEventListener('click', () => paint(x, y));
+    gridEl.appendChild(d);
+    cells[y].push(d);
+  }
+}
+
+const paletteEl = document.getElementById('palette');
+ORDER.forEach((c) => {
+  const sw = document.createElement('div');
+  sw.className = 'swatch' + (c === current ? ' selected' : '');
+  sw.style.background = c === '.' ? 'repeating-conic-gradient(#444 0% 25%, #222 0% 50%) 0/10px 10px' : SHADES[c];
+  sw.textContent = c === '.' ? 'X' : '';
+  sw.title = c === '.' ? 'Eraser (transparent)' : 'Shade ' + c;
+  sw.addEventListener('click', () => {
+    current = c;
+    [...paletteEl.children].forEach((el) => el.classList.remove('selected'));
+    sw.classList.add('selected');
+  });
+  paletteEl.appendChild(sw);
+});
+paletteEl.children[3].classList.add('selected');
+
+function paint(x, y) {
+  data[frame][y][x] = current;
+  render();
+}
+
+function render() {
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const c = data[frame][y][x];
+      cells[y][x].style.background = c === '.' ? 'transparent' : SHADES[c];
+    }
+  }
+  drawPreview();
+}
+
+function setFrame(f) {
+  frame = f;
+  document.getElementById('tabOpen').classList.toggle('active', f === 'open');
+  document.getElementById('tabClosed').classList.toggle('active', f === 'closed');
+  render();
+}
+document.getElementById('tabOpen').addEventListener('click', () => setFrame('open'));
+document.getElementById('tabClosed').addEventListener('click', () => setFrame('closed'));
+
+document.getElementById('clearBtn').addEventListener('click', () => {
+  data[frame] = Array.from({length: H}, () => Array(W).fill('.'));
+  render();
+});
+document.getElementById('copyBtn').addEventListener('click', () => {
+  data.closed = data.open.map((row) => row.slice());
+  if (frame === 'closed') render();
+});
+document.getElementById('mirrorBtn').addEventListener('click', () => {
+  data[frame] = data[frame].map((row) => row.slice().reverse());
+  render();
+});
+
+function drawPreview() {
+  const cv = document.getElementById('preview');
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#9bbc0f';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  const cell = 5;
+  ['open', 'closed'].forEach((f, fi) => {
+    const ox = fi * (W * cell + 14) + 4, oy = 4;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const c = data[f][y][x];
+        if (c === '.') continue;
+        ctx.fillStyle = SHADES[c];
+        ctx.fillRect(ox + x * cell, oy + y * cell, cell, cell);
+      }
+    }
+  });
+}
+
+document.getElementById('exportBtn').addEventListener('click', () => {
+  const spec = {
+    name: document.getElementById('nameInput').value || 'Custom',
+    open: data.open.map((row) => row.join('')),
+    closed: data.closed.map((row) => row.join('')),
+  };
+  const blob = new Blob([JSON.stringify(spec, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.getElementById('dl');
+  a.href = url;
+  a.download = 'pet_custom.json';
+  a.click();
+});
+
+document.getElementById('loadInput').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const spec = JSON.parse(reader.result);
+      const clean = (rows) => Array.from({length: H}, (_, y) => {
+        const row = (rows && rows[y]) || '';
+        return Array.from({length: W}, (_, x) => (ORDER.includes(row[x]) ? row[x] : '.'));
+      });
+      data.open = clean(spec.open);
+      data.closed = clean(spec.closed);
+      document.getElementById('nameInput').value = spec.name || 'Custom';
+      render();
+    } catch (err) {
+      alert('Could not read that file: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+});
+
+render();
+</script>
+</body>
+</html>
